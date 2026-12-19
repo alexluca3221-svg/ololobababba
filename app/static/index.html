@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Аналитика задолженностей — РСБО-01-24</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --accent: #2563eb;
+      --danger: #dc2626;
+      --border: #e5e7eb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .container { max-width: 1220px; margin: 0 auto; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 24px; }
+    .subtitle { color: var(--muted); font-size: 14px; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .kpi-val { font-size: 26px; font-weight: 700; margin-top: 6px; }
+    .kpi-val.danger { color: var(--danger); }
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card h2 { margin: 0 0 12px 0; font-size: 16px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .tab-btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .tab-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom: 1px solid var(--border); padding: 9px 8px; text-align: left; }
+    th { background: #f9fafb; font-weight: 600; color: #374151; }
+    tr:hover td { background: #f9fafb; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .badge-danger { background: #fee2e2; color: #991b1b; }
+    .badge-ok { background: #dcfce7; color: #166534; }
+    .err { color: var(--danger); background: #fef2f2; border: 1px solid #fecaca; padding: 10px; border-radius: 8px; margin-bottom: 14px; display: none; }
+    .table-wrap { overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Аналитика задолженностей — РСБО-01-24</h1>
+        <div class="subtitle">PostgreSQL (Neon) + FastAPI (Render) — полный набор из 14 SQL-запросов, CTE, оконных функций и VIEW</div>
+      </div>
+      <div class="subtitle" id="currentSem">Текущий семестр: —</div>
+    </header>
+
+    <div id="err" class="err"></div>
+
+    <section class="kpi-grid">
+      <div class="kpi"><div class="kpi-label">Студентов</div><div class="kpi-val" id="kStudents">—</div></div>
+      <div class="kpi"><div class="kpi-label">Дисциплин</div><div class="kpi-val" id="kCourses">—</div></div>
+      <div class="kpi"><div class="kpi-label">Записей доступа</div><div class="kpi-val" id="kRecords">—</div></div>
+      <div class="kpi"><div class="kpi-label">Открытых долгов</div><div class="kpi-val danger" id="kDebts">—</div></div>
+      <div class="kpi"><div class="kpi-label">Студентов с долгами</div><div class="kpi-val" id="kDebtStudents">—</div></div>
+    </section>
+
+    <section class="charts-grid">
+      <div class="card">
+        <h2>Долги по семестрам и накопительный итог</h2>
+        <canvas id="semChart" height="220"></canvas>
+      </div>
+      <div class="card">
+        <h2>Проблемные курсы (2+ открытых долга)</h2>
+        <canvas id="courseChart" height="220"></canvas>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="tabs">
+        <button class="tab-btn active" onclick="openTab('ranking', this)">Рейтинг и % долгов (RANK/DENSE_RANK)</button>
+        <button class="tab-btn" onclick="openTab('view', this)">VIEW v_student_debt_summary</button>
+        <button class="tab-btn" onclick="openTab('debts', this)">Все открытые долги</button>
+        <button class="tab-btn" onclick="openTab('risk', this)">Группа риска (3+)</button>
+        <button class="tab-btn" onclick="openTab('courses', this)">Проблемные курсы</button>
+        <button class="tab-btn" onclick="openTab('semesters', this)">По семестрам</button>
+        <button class="tab-btn" onclick="openTab('top', this)">Топ-курс в семестре</button>
+        <button class="tab-btn" onclick="openTab('matrix', this)">Матрица статусов</button>
+        <button class="tab-btn" onclick="openTab('noaccess', this)">Без записей доступа</button>
+        <button class="tab-btn" onclick="openTab('empty', this)">Пустые курсы текущего сем.</button>
+        <button class="tab-btn" onclick="openTab('records', this)">Все записи группы</button>
+      </div>
+      <div class="table-wrap" id="tableOut">Загрузка...</div>
+    </section>
+  </div>
+
+  <script>
+    let semChart, courseChart;
+
+    const TAB_CONFIG = {
+      ranking: {
+        url: '/api/ranking',
+        cols: [
+          ['dense_rank_pos', 'DENSE_RANK'],
+          ['rank_pos', 'RANK'],
+          ['student_id', 'Шифр'],
+          ['full_name', 'ФИО'],
+          ['open_cnt', 'Открытых'],
+          ['cleared_cnt', 'Закрытых'],
+          ['no_debt_cnt', 'Без долга'],
+          ['total_cnt', 'Всего'],
+          ['open_debt_pct', '% долгов']
+        ]
+      },
+      view: {
+        url: '/api/view-summary',
+        cols: [
+          ['group_code', 'Группа'],
+          ['student_id', 'Шифр'],
+          ['full_name', 'ФИО'],
+          ['tracked_courses', 'Курсов'],
+          ['open_debts', 'Открытых'],
+          ['cleared_debts', 'Закрытых'],
+          ['last_synced_at', 'Обновлено']
+        ]
+      },
+      debts: {
+        url: '/api/debts',
+        cols: [
+          ['student_id', 'Шифр'],
+          ['full_name', 'ФИО'],
+          ['semester_label', 'Семестр'],
+          ['course_title', 'Дисциплина'],
+          ['access_status', 'Доступ'],
+          ['updated_at', 'Обновлено']
+        ]
+      },
+      risk: {
+        url: '/api/risk-students',
+        cols: [
+          ['student_id', 'Шифр'],
+          ['full_name', 'ФИО'],
+          ['open_cnt', 'Открытых долгов'],
+          ['semesters_with_debts', 'Семестры с долгами']
+        ]
+      },
+      courses: {
+        url: '/api/problem-courses',
+        cols: [
+          ['semester_label', 'Семестр'],
+          ['course_title', 'Дисциплина'],
+          ['open_debts', 'Открытых долгов'],
+          ['enrolled_students', 'Записано']
+        ]
+      },
+      semesters: {
+        url: '/api/semesters',
+        cols: [
+          ['semester_label', 'Семестр'],
+          ['courses_cnt', 'Курсов'],
+          ['access_rows', 'Записей'],
+          ['open_debts', 'Долгов'],
+          ['cumulative_open_debts', 'Накопленный итог'],
+          ['share_of_all_debts_pct', 'Доля, %']
+        ]
+      },
+      top: {
+        url: '/api/top-course-by-semester',
+        cols: [
+          ['semester_label', 'Семестр'],
+          ['course_title', 'Главный курс-должник'],
+          ['open_debts', 'Открытых долгов']
+        ]
+      },
+      matrix: {
+        url: '/api/status-matrix',
+        cols: [
+          ['access_status', 'access_status'],
+          ['debt_status', 'debt_status'],
+          ['rows_cnt', 'Строк']
+        ]
+      },
+      noaccess: {
+        url: '/api/students-no-access',
+        cols: [
+          ['student_id', 'Шифр'],
+          ['full_name', 'ФИО'],
+          ['is_active', 'Активен']
+        ]
+      },
+      empty: {
+        url: '/api/empty-current-courses',
+        cols: [
+          ['current_semester', 'Текущий семестр'],
+          ['course_id', 'ID курса'],
+          ['title', 'Дисциплина']
+        ]
+      },
+      records: {
+        url: '/api/group-records',
+        cols: [
+          ['group_code', 'Группа'],
+          ['student_id', 'Шифр'],
+          ['full_name', 'ФИО'],
+          ['semester_label', 'Семестр'],
+          ['course_title', 'Дисциплина'],
+          ['access_status', 'Доступ'],
+          ['debt_status', 'Статус долга']
+        ]
+      }
+    };
+
+    function showErr(msg) {
+      const el = document.getElementById('err');
+      el.style.display = 'block';
+      el.textContent = 'Ошибка: ' + msg;
+    }
+
+    async function fetchJson(url) {
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || res.statusText);
+      return data;
+    }
+
+    async function loadOverview() {
+      const d = await fetchJson('/api/overview');
+      document.getElementById('kStudents').textContent = d.total_students;
+      document.getElementById('kCourses').textContent = d.total_courses;
+      document.getElementById('kRecords').textContent = d.total_records;
+      document.getElementById('kDebts').textContent = d.open_debts;
+      document.getElementById('kDebtStudents').textContent = d.students_with_debts;
+      document.getElementById('currentSem').textContent = 'Текущий семестр: ' + (d.current_semester || '—');
+    }
+
+    async function loadCharts() {
+      const [semData, courseData] = await Promise.all([
+        fetchJson('/api/semesters'),
+        fetchJson('/api/problem-courses')
+      ]);
+
+      const semRows = semData.items || [];
+      if (semChart) semChart.destroy();
+      semChart = new Chart(document.getElementById('semChart'), {
+        data: {
+          labels: semRows.map(r => r.semester_label),
+          datasets: [
+            {
+              type: 'bar',
+              label: 'Открытых долгов',
+              data: semRows.map(r => r.open_debts),
+              backgroundColor: 'rgba(37, 99, 235, 0.75)',
+              borderRadius: 6
+            },
+            {
+              type: 'line',
+              label: 'Накопительный итог',
+              data: semRows.map(r => r.cumulative_open_debts),
+              borderColor: '#dc2626',
+              backgroundColor: '#dc2626',
+              tension: 0.25
+            }
+          ]
+        },
+        options: { responsive: true, plugins: { legend: { position: 'bottom' } } }
+      });
+
+      const courseRows = (courseData.items || []).slice(0, 8);
+      if (courseChart) courseChart.destroy();
+      courseChart = new Chart(document.getElementById('courseChart'), {
+        type: 'bar',
+        data: {
+          labels: courseRows.map(r => r.course_title.length > 26 ? r.course_title.slice(0, 26) + '…' : r.course_title),
+          datasets: [{
+            label: 'Открытых долгов',
+            data: courseRows.map(r => r.open_debts),
+            backgroundColor: 'rgba(220, 38, 38, 0.75)',
+            borderRadius: 6
+          }]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          plugins: { legend: { display: false } }
+        }
+      });
+    }
+
+    async function openTab(key, btn) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      const out = document.getElementById('tableOut');
+      out.innerHTML = 'Загрузка...';
+      try {
+        const cfg = TAB_CONFIG[key];
+        const data = await fetchJson(cfg.url);
+        const rows = data.items || [];
+        if (!rows.length) {
+          out.innerHTML = '<div style="padding:12px;color:#6b7280;">Нет записей.</div>';
+          return;
+        }
+        let html = '<table><thead><tr>' + cfg.cols.map(c => `<th>${c[1]}</th>`).join('') + '</tr></thead><tbody>';
+        for (const r of rows) {
+          html += '<tr>' + cfg.cols.map(c => {
+            const val = r[c[0]];
+            if (c[0] === 'open_cnt' || c[0] === 'open_debts') {
+              return `<td><span class="badge ${val > 0 ? 'badge-danger' : 'badge-ok'}">${val}</span></td>`;
+            }
+            return `<td>${val ?? ''}</td>`;
+          }).join('') + '</tr>';
+        }
+        html += '</tbody></table>';
+        out.innerHTML = html;
+      } catch (e) {
+        out.innerHTML = '';
+        showErr(e.message);
+      }
+    }
+
+    (async () => {
+      try {
+        await Promise.all([loadOverview(), loadCharts(), openTab('ranking')]);
+      } catch (e) {
+        showErr(e.message);
+      }
+    })();
+  </script>
+</body>
+</html>
